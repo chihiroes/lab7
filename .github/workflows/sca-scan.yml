@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: [ main, master ]
   schedule:
-    # 每周一早上6点自动扫描（定期检查新漏洞）
     - cron: '0 6 * * 1'
 
 jobs:
