@@ -1,0 +1,108 @@
+name: SCA Security Scan
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master ]
+  schedule:
+    # 每周一早上6点自动扫描（定期检查新漏洞）
+    - cron: '0 6 * * 1'
+
+jobs:
+  sca-security-scan:
+    name: SCA Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    # 1. 检出代码
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    # 2. 设置 Node.js 环境
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    # 3. 安装项目依赖
+    - name: Install dependencies
+      run: npm ci
+      
+    # 4. 安装 SCA 工具
+    - name: Install SCA Tools
+      run: |
+        # 安装 Syft (SBOM生成)
+        curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+        # 安装 Grype (漏洞扫描)
+        curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /usr/local/bin
+        # 验证安装
+        syft version
+        grype version
+        
+    # 5. 生成软件物料清单(SBOM)
+    - name: Generate SBOM
+      run: |
+        syft . -o spdx-json=sbom.json
+        syft . -o table > sbom-table.txt
+        echo "✅ SBOM生成完成"
+        
+    # 6. 执行漏洞扫描
+    - name: Vulnerability Scan
+      run: |
+        echo "🔍 开始漏洞扫描..."
+        grype sbom:sbom.json -o table
+        grype sbom:sbom.json -o json > grype-report.json
+        
+    # 7. 生成扫描报告
+    - name: Generate Security Report
+      run: |
+        # 统计漏洞数量
+        critical_count=$(grype sbom:sbom.json -o json | jq '.matches | map(select(.vulnerability.severity == "Critical")) | length')
+        high_count=$(grype sbom:sbom.json -o json | jq '.matches | map(select(.vulnerability.severity == "High")) | length')
+        medium_count=$(grype sbom:sbom.json -o json | jq '.matches | map(select(.vulnerability.severity == "Medium")) | length')
+        
+        echo "📊 漏洞统计报告:" > security-report.md
+        echo "==================" >> security-report.md
+        echo "" >> security-report.md
+        echo "🔴 Critical: $critical_count" >> security-report.md
+        echo "🟠 High: $high_count" >> security-report.md
+        echo "🟡 Medium: $medium_count" >> security-report.md
+        echo "" >> security-report.md
+        echo "扫描时间: $(date)" >> security-report.md
+        
+    # 8. 上传安全报告制品
+    - name: Upload Security Reports
+      uses: actions/upload-artifact@v4
+      with:
+        name: security-reports
+        path: |
+          sbom.json
+          sbom-table.txt
+          grype-report.json
+          security-report.md
+        retention-days: 30
+        
+    # 9. 安全检查（质量门禁）
+    - name: Security Gate
+      run: |
+        critical_count=$(grype sbom:sbom.json -o json | jq '.matches | map(select(.vulnerability.severity == "Critical")) | length')
+        high_count=$(grype sbom:sbom.json -o json | jq '.matches | map(select(.vulnerability.severity == "High")) | length')
+        
+        echo "🔒 安全检查结果:"
+        echo "Critical 漏洞: $critical_count"
+        echo "High 漏洞: $high_count"
+        
+        # 如果有 Critical 漏洞，失败
+        if [ "$critical_count" -gt 0 ]; then
+          echo "❌ 发现 $critical_count 个 Critical 漏洞，构建失败！"
+          exit 1
+        fi
+        
+        # 如果有太多 High 漏洞，警告但不失败
+        if [ "$high_count" -gt 5 ]; then
+          echo "⚠️  发现 $high_count 个 High 漏洞，建议修复！"
+        else
+          echo "✅ 安全检查通过"
+        fi
